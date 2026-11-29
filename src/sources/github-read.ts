@@ -158,7 +158,10 @@ async function conversationPage(commands: Commands, number: number, page: number
  */
 export const githubThreadContext: ThreadContext<unknown> = {
   messageId: trigger => trigger.url ?? '',
-  read: async (commands, trigger, part, cursor) => {
+  read: async (base, trigger, part, cursor) => {
+    // Reads happen in the repository the Trigger came from, which may not be the primary one.
+    const repository = typeof trigger.meta.repository === 'string' ? trigger.meta.repository : base.deployment.repository
+    const commands = base.at ? base.at(repository) : base
     // The default branch's CI has no conversation; its Trigger is its context.
     if (typeof trigger.meta.branch === 'string') {
       const message = { id: trigger.url ?? trigger.id, from: 'CI', at: trigger.at, text: trigger.text, bot: true as const }
