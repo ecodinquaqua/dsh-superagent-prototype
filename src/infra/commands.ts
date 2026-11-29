@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { Deployment } from '../deployment.ts'
+import { sameName } from './text.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -61,10 +62,15 @@ export class Commands {
    * @param resolved - returns the resolved deployment setup, or throws while setup is still pending.
    * @param environment - variables overriding `process.env` for every command (such as isolated git settings).
    */
-  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal) {}
+  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal, private readonly repo?: string) {}
   get deployment(): Deployment { return this.resolved() }
-  get repository(): string { return this.deployment.repository }
-  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal])) : this }
+  /** The repository relative API paths address: the scoped one, or the deployment's primary repository. */
+  get repository(): string { return this.repo ?? this.deployment.repository }
+  /** A Commands view whose relative GitHub API paths address `repository`; the primary repository keeps this instance so its signal and stubs still apply. */
+  at(repository: string): Commands {
+    return sameName(repository, this.repository) ? this : new Commands(this.resolved, this.environment, this.signal, repository)
+  }
+  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.repo) : this }
   async run(program: string, args: string[], cwd?: string): Promise<string> {
     try {
       const { stdout } = await exec(program, args, { cwd, signal: this.signal, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -91,9 +97,20 @@ export class Commands {
     const pages = z.array(z.array(z.unknown())).parse(await this.gh(['api', this.path(path), '--paginate', '--slurp']))
     return validItems(item, pages.flat(), tally)
   }
+  /**
+   * Prefixes a relative path with the scoped repository, and accepts an explicit `repos/<owner>/<name>` prefix only for
+   * a monitored repository. Absolute paths, URLs, and traversal stay rejected.
+   */
   private path(path: string): string {
     const outside = /^\/|^[a-z]+:|(^|\/)\.\.?(\/|\?|$)/i.test(path)
     if (outside) throw new Error('GitHub calls are restricted to the configured repository')
+    const explicit = /^repos\/([^/]+\/[^/]+)(?:\/|$)/.exec(path)
+    if (explicit) {
+      if (!this.deployment.repositories.some(name => sameName(name, explicit[1]!))) {
+        throw new Error(`GitHub calls are restricted to the configured repositories: ${explicit[1]}`)
+      }
+      return path
+    }
     return path ? `repos/${this.repository}/${path}` : `repos/${this.repository}`
   }
   /**

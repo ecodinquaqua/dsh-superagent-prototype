@@ -7,6 +7,7 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
+import { sameName } from './infra/text.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -44,6 +45,8 @@ export function machineOf(config: DeploymentConfig): Machine {
 
 export const GithubAccountsSchema = z.object({
   repository: z.string().trim().regex(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?$/, 'owner/name').default(''),
+  /** Additional monitored repositories. The first entry of `repository` stays the primary one: PR binding, prepare, and links use it. */
+  repositories: z.array(z.object({ id: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, 'owner/name') }).strict()).default([]),
   cli: z.string().trim().default(''),
 })
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
@@ -52,6 +55,8 @@ export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { githu
 
 export interface Deployment extends Machine {
   repository: string
+  /** Every repository this deployment monitors: the primary one first, then the additional ones. */
+  repositories: string[]
   github: { cli: string; login: string; noreply: string }
   feishu?: FeishuBot
 }
@@ -102,7 +107,18 @@ export async function resolveDeployment(machine: Machine, github: unknown, probe
   if (!access) throw new SetupError('repositoryUnreported', { repository: remote })
   const repository = access.name
   if (access.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository })
-  return { ...machine, repository, github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
+  // Every additional monitored repository must be readable and pushable too: the agent opens its PRs there.
+  const extra: string[] = []
+  for (const entry of accounts.repositories) {
+    if (sameName(entry.id, repository)) continue
+    const found = parsed(RepositoryAccess, await probe([cli, 'api', `repos/${entry.id}`, '--jq', '{name: .full_name, push: .permissions.push}']).catch((error: unknown) => {
+      throw new SetupError('repositoryUnreadable', { account: agent.login, repository: entry.id, output: reason(error) })
+    }))
+    if (!found) throw new SetupError('repositoryUnreported', { repository: entry.id })
+    if (found.push !== true) throw new SetupError('repositoryReadOnly', { account: agent.login, repository: found.name })
+    if (!extra.some(name => sameName(name, found.name))) extra.push(found.name)
+  }
+  return { ...machine, repository, repositories: [repository, ...extra], github: { cli, login: agent.login, noreply: `${agent.id}+${agent.login}@users.noreply.github.com` } }
 }
 
 const AuthStatus = z.object({ appId: z.string().regex(/^cli_[A-Za-z0-9]+$/), brand: z.enum(['feishu', 'lark']).default('feishu'), identities: z.object({ bot: z.object({ status: z.string() }) }) })
