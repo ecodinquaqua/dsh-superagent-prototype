@@ -57,6 +57,8 @@ export interface TriggerDisposition {
   handbacks?: { ticketId: string; reason: string; at: string }[]
   /** The tickets whose Executor acknowledged it or answered it, taking it up as within the ticket. */
   acked?: string[]
+  /** A person's message whose sender may not address work in this Source reached no ticket's worker; the message went to Eval instead. */
+  ignored?: Reason
   at: string
 }
 /** What deciding a follow-up's owners reads: the stored tickets, Threads and dispositions, as the Store and the core keep them. */

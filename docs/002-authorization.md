@@ -48,10 +48,10 @@ Human messages that reach no Ticket, including Threads whose Tickets were stoppe
 | Strength | Cases |
 | --- | --- |
 | explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request |
-| inferred | A person not on the list follows up on a Thread with a Ticket, unless their cell of the admission table is explicit; a cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
+| inferred | A person not on the list follows up on a Thread with a Ticket whose cell of the admission table grants it, unless that cell is explicit; a cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
 | not admitted | Any other bot's message, everything the admission table ignores, and every inferred case while the accept mode is `off` |
 
-For an unlisted person, an explicit admission cell takes precedence even on a Thread with Tickets and works in every accept mode. Otherwise their follow-up is inferred and is not admitted in `off` mode. Messages on Threads followed only for context use the admission table instead of follow-up strength.
+For an unlisted person, an explicit admission cell takes precedence even on a Thread with Tickets and works in every accept mode. Otherwise their follow-up carries their cell's strength: an inferred cell admits it while the accept mode is not `off`, and `ignore` keeps the message out of the Ticket's worker altogether — it reaches no worker, goes to Eval, and the Trigger's disposition records why. Messages on Threads followed only for context use the admission table instead of follow-up strength.
 
 ## Admission
 
@@ -70,7 +70,7 @@ A row has up to three cells. Each cell decides whether a message becomes an expl
 
 Cells for unaddressed messages are available only where the Source receives every message, such as a Feishu chat set to **全部消息** or a GitHub scope with its receive-all switch enabled. A CI result has no sender, so its row offers only the last cell. Bot messages use the bot list instead of these cells.
 
-Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Follow-ups normally bypass this table, except that an explicit cell still grants explicit strength.
+Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Follow-ups do not bypass this table: the cell decides whether a person not on the list reaches a Ticket's worker, so its default of `ignore` keeps a stranger's message out of work a Ticket already holds, on any Thread, in any accept mode.
 
 The admission table is part of the Policy version. Weakening a cell does not immediately stop open Tickets accepted under it. It can revoke their Mandates when they are revalidated before resuming.
 
