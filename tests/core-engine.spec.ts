@@ -31,6 +31,7 @@ function harness(policyOverrides: Partial<Policy> = {}, { emit, prepareTicket }:
     gate: (t, thread) => !t.human ? { admissible: false, reason: 'not human' } : t.actor.id === 'alice' ? { admissible: true, strength: 'explicit', basis: { via: 'listed' } } : thread.subscriptions.length ? { admissible: true, strength: 'inferred', basis: { via: 'followup' } } : { admissible: false, reason: 'not a member' },
     revalidate: () => version !== 'revoked',
     admitsInferred: rules => rules.length > 0,
+    mayReachWorkers: () => true,
     ...policyOverrides,
   }
   let clock = 0

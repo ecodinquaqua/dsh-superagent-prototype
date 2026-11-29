@@ -203,13 +203,30 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       // Check explicit admission cells before thread follow-ups so a thread's tickets never weaken an explicit request to a follow-up.
       if (admission === 'explicit') return { admissible: true, strength: 'explicit', basis }
       // Direct-message threads belong to one sender (no follow-up for others), and inferred follow-ups require an accept mode other than off (when off, the table decides).
-      if (!(trigger.addressed === 'direct' && !allowed) && (allowed || mode !== 'off') && participating(thread, tickets)) {
+      // A follow-up carries a message into work a ticket already holds, so an unlisted sender may only make one where the admission
+      // table grants it: the table decides, and its default of `ignore` keeps a stranger's message out of a running ticket's worker.
+      if (!(trigger.addressed === 'direct' && !allowed) && (allowed || (mode !== 'off' && admission !== 'ignore')) && participating(thread, tickets)) {
         return { admissible: true, strength: allowed ? 'explicit' : 'inferred', basis: { ...recorded, via: 'followup' } }
       }
       if (admission === 'inferred' && mode !== 'off') return { admissible: true, strength: 'inferred', basis: { ...basis, observation: { mode } } }
       return { admissible: false, reason: !allowed ? 'not_a_member' : receivable && admission === 'ignore' ? 'admission_ignored' : 'no_mention' }
     },
     admitsInferred: rules => mode === 'auto' && rules.length > 0 && rules.every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id)),
+    /**
+     * Whether a person's message may be handed to a ticket's worker, not merely assessed: a listed sender, or a sender the
+     * admission table grants for its own scope. Intake reads this before fanning a message out, so a stranger's mention
+     * cannot reach work a ticket already holds — the sender allowlist governs delivery, not only dispatch.
+     */
+    mayReachWorkers(trigger: Trigger): boolean {
+      if (!trigger.human) return true
+      if (allowedSender(settings, trigger.actor)) return true
+      const scope = listened(sources, trigger.source, trigger.meta)
+      // Unaddressed messages only use the admission table when the Source observes all messages in that scope.
+      if (!trigger.addressed && !(scope.listened && scope.observed)) return false
+      const cell = admissionCell(false, !!trigger.addressed)!
+      const admission = admissionOf(settings, trigger.source, scope.listened ? scope.row : undefined, cell)
+      return admission === 'explicit' || (mode !== 'off' && admission === 'inferred')
+    },
     revalidate(mandate: Mandate) {
       // Revalidation rules follow docs/002 (Eval path; Resume revalidates).
       const { basis } = mandate

@@ -64,11 +64,18 @@ describe('gate', () => {
     expect(anyoneAllowed(base)).toBe(true)
     expect(anyoneAllowed(SettingsSchema.parse({}))).toBe(false)
   })
-  it('assesses follow-ups on Threads with Tickets, explicit from an allowed sender and inferred from anyone else', () => {
+  it('assesses follow-ups on Threads with Tickets: explicit from an allowed sender, and from anyone else only where the table grants it', () => {
     const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
-    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    // The table's default ignores an unlisted sender, so their message reaches no ticket's worker: a stranger cannot steer work.
+    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), []))
+      .toEqual({ admissible: false, reason: 'not_a_member' })
     expect(policy.gate(unaddressed(quiet), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup', sender: 'Alice' } })
-    expect(policy.gate(github('someone'), thread(), [ticket])).toMatchObject({ admissible: true, strength: 'inferred' })
+    expect(policy.gate(github('someone'), thread(), [ticket])).toEqual({ admissible: false, reason: 'not_a_member' })
+    // A row that grants the cell is how an operator opts an unlisted sender into following up on a Thread with Tickets.
+    const open = setup({ ...base, policy: { ...base.policy, sources: { ...base.policy.sources,
+      feishu: { ...base.policy.sources.feishu!, admission: { [CHAT]: { unlistedAddressed: 'inferred' } } } } } })
+    expect(open.policy.gate(feishu({ actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), []))
+      .toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
     // A Thread a ticket follows only for context lends no follow-up: the admission table decides, as on any Thread.
     const context = { ...thread(['ticket']), context: ['ticket'] }
     expect(policy.gate(unaddressed(quiet), context, [ticket])).toMatchObject({ admissible: false })
@@ -139,16 +146,34 @@ describe('admission table', () => {
       const open = setup(withTable({ [CHAT]: { unlistedAddressed: 'explicit' } }, {}, mode))
       expect(open.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit',
         basis: { via: 'admission', cell: 'unlistedAddressed' } })
-      // A cell that is not explicit leaves the follow-up inferred, while Eval is on.
+      // A cell that is not explicit leaves the sender outside work the ticket already holds, in every mode; an inferred
+      // cell still lets them follow up while Eval is on, which is the operator opting in.
       const strict = setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' } }, {}, mode))
-      expect(strict.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toMatchObject(mode === 'off'
-        ? { admissible: false } : { admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+      expect(strict.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+      const inferred = setup(withTable({ [CHAT]: { unlistedAddressed: 'inferred' } }, {}, mode))
+      expect(inferred.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), []))
+        .toMatchObject(mode === 'off' ? { admissible: false } : { admissible: true, strength: 'inferred', basis: { via: 'followup' } })
     }
   })
-  it('keeps follow-ups on a Thread with Tickets outside the table', () => {
+  it('lets the table decide a stranger\'s follow-up on a Thread with Tickets, and keeps a listed sender\'s outside it', () => {
     const strict = setup(withTable({ [OBSERVED]: { listedUnaddressed: 'ignore', unlistedUnaddressed: 'ignore' } }))
     expect(strict.policy.gate(inChat(OBSERVED, MEMBER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup' } })
-    expect(strict.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    expect(strict.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    const open = setup(withTable({ [OBSERVED]: { unlistedUnaddressed: 'inferred' } }))
+    expect(open.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+  })
+  it('hands a message to a ticket\'s worker only when its sender may address work there', () => {
+    // The sender allowlist governs delivery, not only dispatch.
+    expect(policy.mayReachWorkers(github('someone', 'mention'))).toBe(false)
+    expect(policy.mayReachWorkers(github('Alice', 'mention'))).toBe(true)
+    expect(policy.mayReachWorkers(feishu({ actor: { source: 'feishu', id: STRANGER } }))).toBe(false)
+    expect(policy.mayReachWorkers(feishu())).toBe(true)
+    // An explicit cell admits the sender in every mode; an inferred one only while Eval is on.
+    for (const mode of ['auto', 'observe', 'off'] as const) {
+      expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'explicit' } }, {}, mode)).policy.mayReachWorkers(inChat(CHAT, STRANGER))).toBe(true)
+      expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' } }, {}, mode)).policy.mayReachWorkers(inChat(CHAT, STRANGER))).toBe(false)
+      expect(setup(withTable({ [CHAT]: { unlistedAddressed: 'inferred' } }, {}, mode)).policy.mayReachWorkers(inChat(CHAT, STRANGER))).toBe(mode !== 'off')
+    }
   })
   it('invalidates a Mandate once its cell gives less than the strength it was accepted with, and keeps it while the cell holds', () => {
     const open = withTable({ [CHAT]: { unlistedAddressed: 'explicit' } })
